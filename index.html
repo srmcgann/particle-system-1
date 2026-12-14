@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Coordinates boilerplate example</title>
+    <style>
+      body, html{
+        background: #333;
+        margin: 0;
+        min-height: 100vh;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+<script type="module">
+
+  import * as Coordinates from
+  "https://srmcgann.github.io/Coordinates/coordinates.min.js"
+
+  var rendererOptions = {
+    ambientLight: .5, margin: 0,
+    fov: 1e3, width: 1920, height: 1080,
+    //fov: 1e3/2, width: 1920/2, height: 1080/2,
+    // uncomment above for lower-res, higher-performance canvas
+  }
+  var renderer = await Coordinates.Renderer(rendererOptions)
+  
+  var refTexture = 'https://srmcgann.github.io/Coordinates/resources/stars_po2.jpg'
+  
+  var S = Math.sin
+  var C = Math.cos
+  var Rn = Math.random
+  
+  var x, y, z, p, q, d, a, b, e
+  
+  var homing = 16
+  var inertia = .025
+  var repulsion = -100
+  var drag = 42
+  var maxSpeed = .33
+  
+  Coordinates.AnimationLoop(renderer, 'Draw')
+
+  var shaderOptions = [
+    {lighting: {type: 'ambientLight', value: .33}},
+    { uniform: {
+      type: 'phong',
+      value: .6
+    } },
+    { uniform: {
+      type: 'reflection',
+      map: refTexture,
+      value: .1
+    } },
+  ]
+  var shader = await Coordinates.BasicShader(renderer, shaderOptions)
+  
+  var geometryData = []
+  var particles = []
+  
+  var cl = 120
+  var rw = cl / (16/9) | 0
+  var br = 1
+  var sp = .38/1.2
+  var iPc = cl*rw*br
+  Array(iPc).fill().map((v, i) => {
+    //x = ((i%cl)-cl/2 + .5) * sp
+    //y = (((i/cl|0)%rw)-rw/2 + .5) * sp
+    //z = ((i/cl/rw|0)-br/2 + .5) * sp
+    x = (Rn()-.5) * cl * sp
+    y = (Rn()-.5) * rw * sp
+    z = 0
+    geometryData.push([x,y,z])
+    var vx = 0
+    var vy = 0
+    var vz = 0
+    particles.push({
+      x, y, z,
+      ox: x, oy: y, oz: z,
+      vx, vy, vz,
+    })
+  })
+
+  // populate colors array for custom attribute
+  var colors = []
+  Array(iPc).fill().map((v, i) => {
+    var rgb   = [1,1,1] //Coordinates.HSVToRGB(360/iPc*i, 1, 1)
+    var red   = rgb[0] // 256
+    var green = rgb[1] // 256
+    var blue  = rgb[2] // 256
+    colors.push(red, green, blue, 1)
+  })
+
+  // create custom attribute shader
+  var shaderOptions = [
+    { attribute: {
+      type: 'custom',
+      enabled: true,         // can be disabled (removed from shader)
+      value: colors,         // buffer data
+      name: 'customColors',  // attribute name to inject into shader
+      stride: 4,             // in this case, we're passing RGBA floats
+      dataType: renderer.ctx.FLOAT,
+      vertDeclaration: `     // vertex shader code, pre main
+        attribute vec4 customColors;
+        varying vec4 attribCols;
+      `,
+      vertCode:        `     // vertex shader code, in main function
+        attribCols = customColors;
+      `,
+      fragDeclaration: `     // fragment shader code, pre main
+        varying vec4 attribCols;
+      `,
+      fragCode: `            // fragment shader code, in main function
+        mixColor = attribCols;
+      `,
+    }},
+  ]
+  var particleShader = await Coordinates.BasicShader(renderer, shaderOptions)
+
+  var shaderOptions = [
+    {lighting: {type: 'ambientLight', value: .33}},
+    { uniform: {
+      type: 'phong',
+      value: 0
+    } }
+  ]
+  var backgroundShader = await Coordinates.BasicShader(renderer, shaderOptions)
+
+
+  var backgroundShape, particlesShape
+  var geoOptions = {
+    shapeType: 'dodecahedron',
+    name: 'background',
+    sphereize: 1,
+    subs: 4,
+    map: refTexture,
+    size: 5e3,
+    colorMix: 0,
+  }
+  await Coordinates.LoadGeometry(renderer, geoOptions).then(async (geometry) => {
+    backgroundShape = geometry
+    await backgroundShader.ConnectGeometry(geometry)
+  })  
+  
+  var geoOptions = {
+    shapeType: 'particles',
+    geometryData,
+    name: 'main',
+    size: sp*3,
+    color: 0xffffff,
+    disableDepthTest: true,
+    alpha: 1,
+    penumbra: .33,
+  }
+  await Coordinates.LoadGeometry(renderer, geoOptions).then(async (geometry) => {
+    particlesShape = geometry
+    await particleShader.ConnectGeometry(geometry)
+  })
+  
+  var syncShape
+  var sd = 64
+  var ls = .25
+  geometryData = []
+  Array(sd).fill().map((v, i) => {
+    var x1 = S(p=Math.PI*2/sd * i) * ls * 16
+    var y1 = C(p) * ls * 16
+    var z1 = 0
+    var x2 = S(p=Math.PI*2/sd * (i+1)) * ls * 16
+    var y2 = C(p) * ls * 16
+    var z2 = 0
+    geometryData.push([x1, y1, z1], [x2, y2, z2])
+  })
+  var geoOptions = {
+    shapeType: 'lines',
+    geometryData,
+    name: 'collider instance',
+    size: 1,
+    penumbra: .25,
+    color: 0x00ff44,
+  }
+  await Coordinates.LoadGeometry(renderer, geoOptions).then(async (geometry) => {
+    syncShape = geometry
+    //await particleShader.ConnectGeometry(geometry)
+  })
+  
+  var sparksShape
+  geometryData = Array(5e3).fill().map(v=>[1e5,1e5,1e5])
+  var geoOptions = {
+    shapeType: 'particles',
+    geometryData,
+    name: 'sparks',
+    size: .5,
+    disableDepthTest: true,
+    color: 0xff8800,
+    alpha: .85,
+    penumbra: .25,
+  }
+  await Coordinates.LoadGeometry(renderer, geoOptions).then(async (geometry) => {
+    sparksShape = geometry
+    //await particleShader.ConnectGeometry(geometry)
+  })
+  
+  
+  if(0) Coordinates.LoadFPSControls(renderer, {
+    flyMode: true,
+    crossharSel: 2,
+    crosshairSize: .5,
+  })
+
+  var sparks = []
+  var iSparkv = .01 //.0025
+  const SpawnSparks = (x, y, z) => {
+    var vx = S(p=Math.PI*Rn()*2) * iSparkv
+      //* S(q=Rn()<.5?Rn()**.5*Math.PI/2:Math.PI-Rn()**.5*Math.PI/2) * iSparkv
+    var vy = C(p) * iSparkv
+      //* S(q) * iSparkv
+    var vz = 0 //C(q) * iSparkv
+    sparks.push({ x, y, z,
+                  vx, vy, vz,
+                  life:1 })
+  }
+  
+  renderer.z = renderer.width > 1e3 ? 10 : 20
+  renderer.y = 0
+  
+  window.Draw = () => {
+    var t = renderer.t
+    renderer.Clear()
+    
+    var ctx = Coordinates.Overlay.ctx
+    var c = Coordinates.Overlay.c
+    var w = c.width
+    var h = c.height
+    var mx = 0
+    var my = 0
+    if(renderer?.mouseX){
+      mx = renderer.mouseX
+      my = renderer.mouseY
+    }
+    
+    var s = 5
+    ctx.fillStyle = '#f00'
+    ctx.fillRect(renderer.mouseX-s/2, renderer.mouseY-s, s, s)
+    
+    renderer.Draw(backgroundShape)
+    
+    var mag = 38.42
+    var ix = (mx-w/2)/w*mag
+    var iy = (h/2-my)/w*mag
+    syncShape.x = ix
+    syncShape.y = iy
+    renderer.Draw(syncShape)
+    
+    var ar = particlesShape.shader.datasets[0].optionalAttributes[0].value
+    
+    for(var i = 0; i < particlesShape.vertices.length; i+=3){
+      var idx = i/3
+      
+      particles[idx].vx /= drag
+      particles[idx].vy /= drag
+      particles[idx].vz /= drag
+      
+      var ox = particles[idx].x
+      var oy = particles[idx].y
+      var oz = particles[idx].z
+      
+      
+      d = Math.hypot(a = ix-particles[idx].x, b = iy-particles[idx].y) + .0001
+      a /= d
+      b /= d
+      d = 1+(1+d)**20 / 1e10
+      particles[idx].vx -= a / d * repulsion
+      particles[idx].vy -= b / d * repulsion
+      
+      var vx = (particles[idx].ox - particles[idx].x) / homing
+      var vy = (particles[idx].oy - particles[idx].y) / homing
+      var vz = (particles[idx].oz - particles[idx].z) / homing
+      particles[idx].vx += vx
+      particles[idx].vy += vy
+      particles[idx].vz += vz
+      var d1 = Math.hypot(particles[idx].vx, particles[idx].vy)
+      var d2 = Math.min(maxSpeed, d1)
+      particles[idx].vx /= d1
+      particles[idx].vy /= d1
+      particles[idx].vx *= d2
+      particles[idx].vy *= d2
+      x = particles[idx].x += particles[idx].vx
+      y = particles[idx].y += particles[idx].vy
+      //z = particles[idx].z += particles[idx].vz
+      d1 = Math.hypot(particles[idx].vx, particles[idx].vy) / 20
+      var aIdx = i/3*4
+      var rgb = Coordinates.HSVToRGB(-Math.min(1e3, d1**.5*4e3), Math.min(1,d1**.5*5), Math.max(.1, d1**.5*5))
+      ar[aIdx+0] = rgb[0] / 256
+      ar[aIdx+1] = rgb[1] / 256
+      ar[aIdx+2] = rgb[2] / 256
+      ar[aIdx+3] = 1
+
+      particles[idx].vx += (x-ox) / inertia
+      particles[idx].vy += (y-oy) / inertia
+      //particles[idx].vz += (z-oz) / inertia
+      
+      d = Math.hypot(a = ix-particles[idx].x, b = iy-particles[idx].y) + .0001
+      if(d < ls){
+        x = particles[idx].x = ix - a / d * ls
+        y = particles[idx].y = iy - b / d * ls
+        z = 0 //particles[idx].z = iz + e / d * ls
+        if(Rn() < 0) SpawnSparks(x, y, z)
+      }
+
+      particlesShape.vertices[i+0] = x
+      particlesShape.vertices[i+1] = y
+      particlesShape.vertices[i+2] = z
+    }
+    renderer.Draw(particlesShape)
+    
+    sparks = sparks.filter((v, i) => v.life > 0)
+    
+    for(var i = 0; i < sparksShape.vertices.length; i += 3) {
+      var idx = i/3
+      if(idx < sparks.length){
+        sparksShape.vertices[i+0] = sparks[idx].x += sparks[idx].vx
+        sparksShape.vertices[i+1] = sparks[idx].y += sparks[idx].vy
+        sparksShape.vertices[i+2] = sparks[idx].z += sparks[idx].vz
+        sparks[idx].life -= .05
+        //sparksShape.size = (sparks[idx].life -= .05) / 2
+      }else{
+        sparksShape.vertices[i+0] = 1e5
+        sparksShape.vertices[i+1] = 1e5
+        sparksShape.vertices[i+2] = 1e5
+      }
+    }
+    c.style.cursor = 'crosshair'
+    renderer.Draw(sparksShape)
+  }
+  
+</script>
+  </body>
+</html>
